@@ -9,7 +9,7 @@
    ===================================================================== */
 
 const GROUP_LIMIT = 800;
-const APP_VERSION = '2026-12-08 12:30';
+const APP_VERSION = '2026-12-08 18:00';
 const COMMUNITY_LIMIT = 5000;
 const STORAGE_KEY = 'viphub.v1';
 
@@ -651,7 +651,7 @@ function commPanel(c) {
       <div class="cell-main"><b>${esc(g.name)}</b><span class="trunc">${g.inviteLink ? esc(g.inviteLink) : 'Sem link de convite'}</span></div>
       <span class="pill ${g.role === 'avisos' ? 'ok' : g.role === 'comunidade' ? 'dark' : 'info'}">${ROLE_LABEL[g.role] || 'Grupo'}</span>
       <span>${fmtInt(g.members)} pessoas</span>
-      <div class="row-end">${g.inviteLink ? `<button class="btn sm" type="button" data-act="copy" data-copy="${esc(g.inviteLink)}">${icon('copy')} Copiar link</button>` : ''}</div></div>`).join('')}</div>` : '<p class="muted">Nenhuma comunidade importada ainda.</p>'}</div>`;
+      <div class="row-end">${g.inviteLink ? `<button class="btn sm" type="button" data-act="copy" data-copy="${esc(g.inviteLink)}">${icon('copy')} Copiar link</button>` : ''}<button class="btn sm danger" type="button" data-act="group-remove" data-id="${c.id}" data-gid="${esc(g.id)}">${icon('trash')} Remover</button></div></div>`).join('')}</div>` : '<p class="muted">Nenhuma comunidade importada ainda.</p>'}</div>`;
 }
 function viewCampanha(id) {
   const c = getCampaign(id); const v = $('#view');
@@ -687,7 +687,7 @@ function viewCampanha(id) {
         <div><span>${fmtInt(g.members)} de ${limitOf(c)}</span><div class="progress"><i style="width:${Math.min(100, (g.members / limitOf(c)) * 100)}%"></i></div></div>
         <div><span class="pill ${st === 'ativo' ? 'ok' : st === 'reserva' ? 'info' : 'dark'}">${st === 'ativo' ? 'Recebendo' : st === 'reserva' ? 'Reserva' : 'Lotado'}</span></div>
         <div><span class="pill ${g.adminsOnly ? 'warn' : 'off'}">${g.adminsOnly ? 'Só admins' : 'Todos'}</span></div>
-        <div class="row-end"><button class="btn sm" type="button" title="Entra antes na fila" data-act="group-move" data-id="${c.id}" data-gid="${esc(g.id)}" data-dir="-1" ${i === 0 ? 'disabled' : ''}>&uarr;</button><button class="btn sm" type="button" title="Entra depois na fila" data-act="group-move" data-id="${c.id}" data-gid="${esc(g.id)}" data-dir="1" ${i === gi.rows.length - 1 ? 'disabled' : ''}>&darr;</button><button class="btn sm" type="button" data-act="copy" data-copy="${esc(g.inviteLink)}">${icon('copy')} Copiar link</button></div></div>`).join('')}</div>` : ''}
+        <div class="row-end"><button class="btn sm" type="button" title="Entra antes na fila" data-act="group-move" data-id="${c.id}" data-gid="${esc(g.id)}" data-dir="-1" ${i === 0 ? 'disabled' : ''}>&uarr;</button><button class="btn sm" type="button" title="Entra depois na fila" data-act="group-move" data-id="${c.id}" data-gid="${esc(g.id)}" data-dir="1" ${i === gi.rows.length - 1 ? 'disabled' : ''}>&darr;</button><button class="btn sm" type="button" data-act="copy" data-copy="${esc(g.inviteLink)}">${icon('copy')} Copiar link</button><button class="btn sm danger" type="button" data-act="group-remove" data-id="${c.id}" data-gid="${esc(g.id)}">${icon('trash')} Remover</button></div></div>`).join('')}</div>` : ''}
     <div class="panel"><h4>Link de entrada</h4>
       <p class="muted" style="margin-bottom:10px">${state.settings.mode === 'n8n'
         ? 'Link inteligente: leva cada pessoa para o primeiro grupo com vaga e passa para o próximo quando lota. Divulgue este link (pode encurtar no TinyURL).'
@@ -1776,6 +1776,25 @@ A['groups-submit'] = async (btn) => {
     saveState(); closeModal(); toast(`${(res.groups || []).length} grupos criados`, 'success'); route();
     syncCampaign(c).catch(() => toast('Grupos criados, mas o link inteligente não foi atualizado. Abra a campanha de novo para tentar outra vez.', 'error'));
   } catch (e) { toast(e.message, 'error'); setBusy(btn, false); }
+};
+A['group-remove'] = async (btn) => {
+  const c = getCampaign(btn.dataset.id); if (!c) return;
+  const g = c.groups.find((x) => x.id === btn.dataset.gid); if (!g) return;
+  const wholeComm = isComm(c) && g.role === 'comunidade';
+  const gone = wholeComm ? c.groups.filter((x) => x.communityId === g.communityId || x.id === g.id) : [g];
+  const msg = wholeComm ? `Remover a comunidade ${g.name} da campanha? Saem ${gone.length} itens (comunidade, Avisos e grupos). Nada é apagado no WhatsApp.`
+    : isComm(c) && g.role === 'avisos' ? `Remover os Avisos de ${c.name}? Sem eles, não dá mais para enviar mensagem pelos Avisos por aqui. Nada é apagado no WhatsApp.`
+    : `Remover o grupo ${g.name} da campanha? Ele continua no WhatsApp, mas sai da fila e do link inteligente. Quem já está nele não é afetado.`;
+  if (!(await confirmDialog(msg, { okLabel: 'Remover', danger: true }))) return;
+  const ids = new Set(gone.map((x) => x.id));
+  c.groups = c.groups.filter((x) => !ids.has(x.id));
+  if (!isComm(c)) c.noReserve = c.groups.length === 1;
+  saveState(); route();
+  toast(gone.length > 1 ? gone.length + ' itens removidos da campanha' : 'Grupo removido da campanha', 'success');
+  if (state.settings.mode === 'n8n') {
+    const p = capGroups(c).length ? syncCampaign(c) : API.call('campaigns/delete', { slug: c.slug });
+    p.catch(() => toast('Removi daqui, mas não consegui avisar o link inteligente. Abra a campanha de novo para tentar outra vez.', 'error'));
+  }
 };
 A['group-move'] = (btn) => {
   const c = getCampaign(btn.dataset.id); if (!c) return;
