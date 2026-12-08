@@ -9,7 +9,8 @@
    ===================================================================== */
 
 const GROUP_LIMIT = 800;
-const APP_VERSION = '2026-11-18 10:00';
+const APP_VERSION = '2026-12-08 12:30';
+const COMMUNITY_LIMIT = 5000;
 const STORAGE_KEY = 'viphub.v1';
 
 /* ---------- helpers ---------- */
@@ -239,7 +240,8 @@ const Mock = {
   async 'groups/list'() {
     await sleep(700);
     const mk = (i, name, size, ad) => ({ id: '1203630000000000' + i + '@g.us', name, size, description: 'Grupo antigo da conta', adminsOnly: ad, createdAt: Date.now() - 864e5 * (60 - i * 3) });
-    return { groups: [mk(1, 'Promoções 1', 800, true), mk(2, 'Promoções 2', 798, true), mk(3, 'Promoções 3', 311, true), mk(4, 'Promoções 10', 42, false), mk(5, 'Equipe interna', 8, false), mk(6, 'Clientes VIP', 150, true)] };
+    const cm = (id, name, size, o) => Object.assign({ id: id + '@g.us', name, size, description: '', adminsOnly: true, createdAt: Date.now() - 864e5 * 20 }, o);
+    return { groups: [cm('120363comm1', 'Comunidade Bruno VIP', 1240, { isCommunity: true }), cm('120363comm1a', 'Avisos', 1240, { isCommunityAnnounce: true, linkedParent: '120363comm1@g.us' }), cm('120363comm1g1', 'Bruno VIP Ofertas', 410, { linkedParent: '120363comm1@g.us' }), cm('120363comm1g2', 'Bruno VIP Cupons', 220, { linkedParent: '120363comm1@g.us' }), mk(1, 'Promoções 1', 800, true), mk(2, 'Promoções 2', 798, true), mk(3, 'Promoções 3', 311, true), mk(4, 'Promoções 10', 42, false), mk(5, 'Equipe interna', 8, false), mk(6, 'Clientes VIP', 150, true)] };
   },
   async 'groups/import'({ groupIds }) { await sleep(600); return { links: (groupIds || []).map((id, i) => ({ id, inviteLink: i % 4 === 3 ? '' : 'https://chat.whatsapp.com/' + randomCode() })) }; },
   async 'state/load'() { return { state: null }; },
@@ -570,11 +572,24 @@ async function pollAccount(acc) {
 /* =====================================================================
    Campanhas e grupos
    ===================================================================== */
+const isComm = (c) => c && c.type === 'comunidade';
+const limitOf = (c) => (isComm(c) ? COMMUNITY_LIMIT : GROUP_LIMIT);
+/* o que recebe gente pelo link: nos grupos comuns, todos; na comunidade, só a comunidade em si */
+const capGroups = (c) => (isComm(c) ? c.groups.filter((g) => g.role === 'comunidade') : c.groups);
+const ROLE_LABEL = { comunidade: 'Comunidade', avisos: 'Avisos', grupo: 'Grupo' };
+const SCOPES = { avisos: 'Avisos da comunidade', grupos: 'Grupos da comunidade', ambos: 'Avisos e grupos' };
+/* grupos de uma campanha que podem receber mensagem: na comunidade, conforme o destino escolhido */
+function sendable(c, scope) {
+  const gs = [...c.groups].sort((x, y) => x.n - y.n);
+  if (!isComm(c)) return gs;
+  const sc = scope || 'avisos';
+  return gs.filter((g) => (g.role === 'avisos' && sc !== 'grupos') || (g.role === 'grupo' && sc !== 'avisos'));
+}
 function groupInfo(c) {
-  const gs = [...c.groups].sort((a, b) => a.n - b.n); let active = null;
+  const gs = [...capGroups(c)].sort((a, b) => a.n - b.n); let active = null; const LIM = limitOf(c);
   const rows = gs.map((g) => {
     let st;
-    if (g.members >= GROUP_LIMIT) st = 'lotado';
+    if (g.members >= LIM) st = 'lotado';
     else if (!active) { active = g; st = 'ativo'; } else st = 'reserva';
     return { g, st };
   });
@@ -583,9 +598,9 @@ function groupInfo(c) {
 function queueHtml(c, compact) {
   const gi = groupInfo(c);
   if (!gi.rows.length) return '<p class="muted">Nenhum grupo criado ainda.</p>';
-  return `<div class="queue ${compact ? 'compact' : ''}">${gi.rows.map(({ g, st }) => `<div class="qg ${st}" title="${esc(g.name)}: ${g.members}/${GROUP_LIMIT}">
-    <div class="qg-top"><span>#${g.n}</span><span>${fmtInt(g.members)}/${GROUP_LIMIT}</span></div>
-    <div class="qg-bar"><i style="width:${Math.min(100, (g.members / GROUP_LIMIT) * 100)}%"></i></div></div>`).join('')}</div>`;
+  return `<div class="queue ${compact ? 'compact' : ''}">${gi.rows.map(({ g, st }) => `<div class="qg ${st}" title="${esc(g.name)}: ${g.members}/${limitOf(c)}">
+    <div class="qg-top"><span>#${g.n}</span><span>${fmtInt(g.members)}/${limitOf(c)}</span></div>
+    <div class="qg-bar"><i style="width:${Math.min(100, (g.members / limitOf(c)) * 100)}%"></i></div></div>`).join('')}</div>`;
 }
 function campaignHealth(c) {
   const gi = groupInfo(c);
@@ -615,10 +630,28 @@ function openCampaignModal() {
   openModal({
     title: 'Nova campanha',
     body: `<label class="field"><span>Nome da campanha</span><input id="c-name" type="text" placeholder="Ex.: Bruno VIP"></label>
+      <label class="field"><span>Tipo de campanha</span><select id="c-type"><option value="grupos">Grupos de WhatsApp (o painel cria e organiza os grupos)</option><option value="comunidade">Comunidade (mensagens pelos Avisos e/ou grupos da comunidade)</option></select>
+        <small id="c-type-hint">O link inteligente leva cada pessoa para o primeiro grupo com vaga.</small></label>
       <label class="field"><span>Descrição interna</span><input id="c-desc" type="text" placeholder="Para lembrar do que se trata"></label>
       <label class="field"><span>Conta padrão</span><select id="c-account">${accs.length ? accs.map((a) => `<option value="${a.id}">${esc(a.name)}${a.status === 'connected' ? '' : ' (desconectada)'}</option>`).join('') : '<option value="">Nenhuma conta conectada</option>'}</select></label>`,
     footer: `<button class="btn" type="button" data-act="modal-close">Cancelar</button><button class="btn primary" type="button" data-act="campaign-create">Criar campanha</button>`,
+    onMount: () => {
+      const t = $('#c-type');
+      if (t) t.addEventListener('change', () => { $('#c-type-hint').textContent = t.value === 'comunidade' ? 'Atenção: a API do WhatsApp não cria comunidades nem liga grupos a elas. Crie a comunidade no próprio WhatsApp e depois importe aqui. O link leva as pessoas para a comunidade.' : 'O link inteligente leva cada pessoa para o primeiro grupo com vaga.'; });
+    },
   });
+}
+function commPanel(c) {
+  const gs = [...c.groups].sort((a, b) => a.n - b.n);
+  const parent = c.groups.find((g) => g.role === 'comunidade');
+  return `<div class="panel"><h4>Comunidade</h4>
+    <p class="muted" style="margin-bottom:10px">O link inteligente leva as pessoas para a comunidade (limite de ${fmtInt(COMMUNITY_LIMIT)} participantes). Para enviar mensagem, escolha na ação se vai para os <b>Avisos</b>, para os <b>grupos</b> ou para os dois.</p>
+    ${parent && !parent.inviteLink ? `<div class="callout bad" style="margin-bottom:10px">${icon('alert')}<p>A comunidade está sem link de convite. A conta precisa ser administradora dela.</p></div>` : ''}
+    ${gs.length ? `<div class="list">${gs.map((g) => `<div class="list-row" style="display:grid;grid-template-columns:1.6fr 110px 110px auto;gap:8px;align-items:center">
+      <div class="cell-main"><b>${esc(g.name)}</b><span class="trunc">${g.inviteLink ? esc(g.inviteLink) : 'Sem link de convite'}</span></div>
+      <span class="pill ${g.role === 'avisos' ? 'ok' : g.role === 'comunidade' ? 'dark' : 'info'}">${ROLE_LABEL[g.role] || 'Grupo'}</span>
+      <span>${fmtInt(g.members)} pessoas</span>
+      <div class="row-end">${g.inviteLink ? `<button class="btn sm" type="button" data-act="copy" data-copy="${esc(g.inviteLink)}">${icon('copy')} Copiar link</button>` : ''}</div></div>`).join('')}</div>` : '<p class="muted">Nenhuma comunidade importada ainda.</p>'}</div>`;
 }
 function viewCampanha(id) {
   const c = getCampaign(id); const v = $('#view');
@@ -626,30 +659,32 @@ function viewCampanha(id) {
   $('#page-title').textContent = c.name;
   $('#page-actions').innerHTML = `<button class="btn" type="button" data-act="campaign-action" data-id="${c.id}">${icon('zap')} Nova ação</button>
     <button class="btn" type="button" data-act="leads-export" data-id="${c.id}">${icon('down')} Exportar leads</button>
-    <button class="btn" type="button" data-act="import-open" data-id="${c.id}">${icon('layers')} Importar grupos</button>
-    <button class="btn primary" type="button" data-act="groups-open" data-id="${c.id}">${icon('plus')} Criar grupos</button>`;
-  const gi = groupInfo(c); const total = c.groups.reduce((s, g) => s + g.members, 0);
+    <button class="btn ${isComm(c) ? 'primary' : ''}" type="button" data-act="import-open" data-id="${c.id}">${icon('layers')} ${isComm(c) ? 'Importar comunidade' : 'Importar grupos'}</button>
+    ${isComm(c) ? '' : `<button class="btn primary" type="button" data-act="groups-open" data-id="${c.id}">${icon('plus')} Criar grupos</button>`}`;
+  const gi = groupInfo(c); const total = (isComm(c) ? capGroups(c) : c.groups).reduce((s, g) => s + g.members, 0);
   const base = (state.settings.baseUrl || 'https://seu-n8n.com/webhook').replace(/\/+$/, '');
   const link = `${base}/go?c=${c.slug}`;
   let alert = '';
-  if (c.groups.length && !gi.active) alert = `<div class="callout bad">${icon('alert')}<p>Todos os grupos estão lotados. Crie mais grupos para continuar recebendo gente.</p><button class="btn sm" type="button" data-act="groups-open" data-id="${c.id}">Criar grupos</button></div>`;
+  if (isComm(c)) alert = c.groups.length ? '' : `<div class="callout">${icon('alert')}<p>Esta é uma campanha de comunidade. Crie a comunidade no WhatsApp (com o número conectado como administrador) e importe aqui.</p><button class="btn sm" type="button" data-act="import-open" data-id="${c.id}">Importar comunidade</button></div>`;
+  else if (c.groups.length && !gi.active) alert = `<div class="callout bad">${icon('alert')}<p>Todos os grupos estão lotados. Crie mais grupos para continuar recebendo gente.</p><button class="btn sm" type="button" data-act="groups-open" data-id="${c.id}">Criar grupos</button></div>`;
+  else if (c.groups.length && gi.reserves < 1 && c.noReserve) alert = `<div class="callout info">${icon('alert')}<p>Esta campanha tem um grupo só. Quando ele chegar a ${GROUP_LIMIT} pessoas, o link para de levar gente nova até você criar outro grupo.</p><button class="btn sm" type="button" data-act="groups-open" data-id="${c.id}">Criar reserva</button></div>`;
   else if (c.groups.length && gi.reserves < 1) alert = `<div class="callout">${icon('alert')}<p>A campanha está sem grupo reserva. Crie o próximo grupo antes que o grupo ativo lote.</p><button class="btn sm" type="button" data-act="groups-open" data-id="${c.id}">Criar reserva</button></div>`;
   const cfg = c.groupCfg || {};
   v.innerHTML = `${alert}
     <div class="panel"><div class="stats">
-      <div><b>${c.groups.length}</b><span>grupos</span></div>
+      <div><b>${isComm(c) ? c.groups.filter((g) => g.role === 'grupo').length : c.groups.length}</b><span>${isComm(c) ? 'grupos na comunidade' : 'grupos'}</span></div>
       <div><b>${fmtInt(total)}</b><span>participantes</span></div>
-      <div><b>${gi.active ? esc(gi.active.name) : '-'}</b><span>recebendo agora</span></div>
-      <div><b>${gi.reserves}</b><span>${gi.reserves === 1 ? 'grupo reserva' : 'grupos reserva'}</span></div></div></div>
-    <div class="panel"><h4>Fila de grupos ${c.groups.length ? (state.settings.mode === 'demo'
+      ${isComm(c) ? '' : `<div><b>${gi.active ? esc(gi.active.name) : '-'}</b><span>recebendo agora</span></div>
+      <div><b>${gi.reserves}</b><span>${gi.reserves === 1 ? 'grupo reserva' : 'grupos reserva'}</span></div>`}</div></div>
+    ${isComm(c) ? commPanel(c) : `<div class="panel"><h4>Fila de grupos ${c.groups.length ? (state.settings.mode === 'demo'
         ? `<button class="btn sm" style="margin-left:auto" type="button" data-act="sim-joins" data-id="${c.id}">Simular 150 entradas</button>`
         : `<button class="btn sm" style="margin-left:auto" type="button" data-act="groups-sync" data-id="${c.id}">${icon('refresh')} Atualizar participantes</button>`) : ''}</h4>
       <p class="muted" style="margin-bottom:6px">Quem entra pelo link vai para o primeiro grupo que ainda tem vaga (limite de ${GROUP_LIMIT}). Os próximos ficam de reserva.</p>
-      <div class="queue-wrap">${queueHtml(c, false)}</div></div>
-    ${c.groups.length ? `<div class="list" style="margin-bottom:18px"><div class="list-head row-groups"><span>Grupo</span><span>Capacidade</span><span>Situação</span><span>Mensagens</span><span></span></div>
+      <div class="queue-wrap">${queueHtml(c, false)}</div></div>`}
+    ${c.groups.length && !isComm(c) ? `<div class="list" style="margin-bottom:18px"><div class="list-head row-groups"><span>Grupo</span><span>Capacidade</span><span>Situação</span><span>Mensagens</span><span></span></div>
       ${gi.rows.map(({ g, st }, i) => `<div class="list-row row-groups">
         <div class="cell-main"><b>${esc(g.name)}</b><span class="trunc">${g.inviteLink ? '' : '<b style="color:var(--danger)">Sem link de convite.</b> '}${esc(g.description || 'Sem descrição')}</span></div>
-        <div><span>${fmtInt(g.members)} de ${GROUP_LIMIT}</span><div class="progress"><i style="width:${Math.min(100, (g.members / GROUP_LIMIT) * 100)}%"></i></div></div>
+        <div><span>${fmtInt(g.members)} de ${limitOf(c)}</span><div class="progress"><i style="width:${Math.min(100, (g.members / limitOf(c)) * 100)}%"></i></div></div>
         <div><span class="pill ${st === 'ativo' ? 'ok' : st === 'reserva' ? 'info' : 'dark'}">${st === 'ativo' ? 'Recebendo' : st === 'reserva' ? 'Reserva' : 'Lotado'}</span></div>
         <div><span class="pill ${g.adminsOnly ? 'warn' : 'off'}">${g.adminsOnly ? 'Só admins' : 'Todos'}</span></div>
         <div class="row-end"><button class="btn sm" type="button" title="Entra antes na fila" data-act="group-move" data-id="${c.id}" data-gid="${esc(g.id)}" data-dir="-1" ${i === 0 ? 'disabled' : ''}>&uarr;</button><button class="btn sm" type="button" title="Entra depois na fila" data-act="group-move" data-id="${c.id}" data-gid="${esc(g.id)}" data-dir="1" ${i === gi.rows.length - 1 ? 'disabled' : ''}>&darr;</button><button class="btn sm" type="button" data-act="copy" data-copy="${esc(g.inviteLink)}">${icon('copy')} Copiar link</button></div></div>`).join('')}</div>` : ''}
@@ -734,16 +769,17 @@ function openGroupsModal(campId) {
   const accs = state.accounts.filter((a) => a.status === 'connected');
   if (!accs.length) { toast('Conecte um número na aba Contas antes de criar grupos', 'error'); return; }
   const nextN = c.groups.length ? Math.max(...c.groups.map((g) => g.n)) + 1 : 1;
-  const minQty = c.groups.length ? 1 : 2; const cfg = c.groupCfg || {};
+  const minQty = 1; const cfg = c.groupCfg || {};
   openModal({
     title: 'Criar grupos',
-    body: `<p class="lead">${c.groups.length ? `Os novos grupos continuam a numeração a partir do #${nextN}.` : 'A numeração começa no #1. Crie ao menos 2 grupos para já ter um reserva.'}</p>
+    body: `<p class="lead">${c.groups.length ? `Os novos grupos continuam a numeração a partir do #${nextN}.` : 'A numeração começa no #1. O ideal é criar 2 grupos para já ter um reserva, mas você pode criar só 1 se o público for pequeno.'}</p>
       <label class="field"><span>Conta que vai criar</span><select id="g-account">${accs.map((a) => `<option value="${a.id}" ${a.id === c.accountId ? 'selected' : ''}>${esc(a.name)}</option>`).join('')}</select></label>
       <div class="row">
         <label class="field"><span>Nome base</span><input id="g-base" type="text" value="${esc(cfg.base || c.name)}"></label>
-        <label class="field"><span>Quantidade de grupos</span><input id="g-qty" type="number" min="${minQty}" max="50" value="${Math.max(minQty, c.groups.length ? 1 : 2)}"></label>
+        <label class="field"><span>Quantidade de grupos</span><input id="g-qty" type="number" min="${minQty}" max="50" value="${c.groups.length ? 1 : 2}"></label>
       </div>
       <p class="muted" id="g-preview" style="margin:-4px 0 14px"></p>
+      ${c.groups.length ? '' : `<div class="callout" id="g-single" style="display:none;margin:0 0 14px">${icon('alert')}<div><p>Com <b>1 grupo só</b> não existe reserva. Quando ele chegar a ${GROUP_LIMIT} pessoas, o link inteligente para de levar gente nova até você criar outro grupo.</p><label class="check" style="display:flex;gap:8px;margin-top:8px"><input type="checkbox" id="g-single-ok"> <span>Entendi, quero criar só 1 grupo.</span></label></div></div>`}
       <label class="field"><span>Descrição dos grupos</span><textarea id="g-desc" placeholder="Texto que aparece na descrição do grupo">${esc(cfg.description || '')}</textarea></label>
       <label class="field"><span>Seu número (entra em todos os grupos)</span><input id="g-participants" type="text" inputmode="tel" value="${esc(cfg.participants || ((state.campaigns.find((x) => x.groupCfg && x.groupCfg.participants) || { groupCfg: {} }).groupCfg.participants) || '')}" placeholder="(47) 99999-0000"><small>O WhatsApp não cria grupo sem outra pessoa. Use um número seu, diferente do que está conectado. Mais de um: um por linha, separados por vírgula.</small></label>
       <div class="switch-row"><div><b>Apenas admins podem enviar mensagens</b><small>Mantém o grupo como canal de avisos.</small></div>
@@ -759,7 +795,8 @@ function openGroupsModal(campId) {
         const names = Array.from({ length: q }, (_, i) => `${base} #${nextN + i}`);
         $('#g-preview').textContent = q ? `Serão criados: ${names.slice(0, 4).join(', ')}${q > 4 ? ` e mais ${q - 4}` : ''}.` : '';
       };
-      $('#g-base').addEventListener('input', upd); $('#g-qty').addEventListener('input', upd); upd();
+      const warn = () => { const w = $('#g-single'); if (w) w.style.display = Number($('#g-qty').value) === 1 ? '' : 'none'; };
+      $('#g-base').addEventListener('input', upd); $('#g-qty').addEventListener('input', () => { upd(); warn(); }); upd(); warn();
     },
   });
 }
@@ -768,7 +805,9 @@ let imp = null;
 const naturalCmp = (a, b) => String(a).localeCompare(String(b), 'pt-BR', { numeric: true, sensitivity: 'base' });
 const groupsInCampaigns = () => { const m = {}; state.campaigns.forEach((c) => c.groups.forEach((g) => { m[g.id] = c.name; })); return m; };
 function importSorted() {
-  const list = (imp.groups || []).slice();
+  const cc = getCampaign(imp.campId);
+  /* campanha de comunidade: aparece só a comunidade; os Avisos e os grupos dela vêm junto */
+  const list = (imp.groups || []).filter((g) => !isComm(cc) || g.isCommunity).slice();
   if (imp.order === 'created') list.sort((a, b) => (a.createdAt || 0) - (b.createdAt || 0));
   else if (imp.order === 'size') list.sort((a, b) => b.size - a.size);
   else list.sort((a, b) => naturalCmp(a.name, b.name));
@@ -788,12 +827,12 @@ function renderImportList() {
       <input id="imp-filter" type="search" placeholder="Filtrar por nome" value="${esc(imp.filter)}">
       <select id="imp-order"><option value="name" ${imp.order === 'name' ? 'selected' : ''}>Ordem: nome (1, 2, 10)</option><option value="created" ${imp.order === 'created' ? 'selected' : ''}>Ordem: mais antigos primeiro</option><option value="size" ${imp.order === 'size' ? 'selected' : ''}>Ordem: mais cheios primeiro</option></select>
       <button class="btn sm" type="button" data-act="import-all">${free.length && free.every((g) => imp.sel.has(g.id)) ? 'Desmarcar visíveis' : 'Marcar visíveis'}</button></div>
-    <p class="muted" style="margin:0 0 8px">${imp.groups.length} grupo(s) na conta${vis.length !== imp.groups.length ? `, ${vis.length} no filtro` : ''}. Eles entram na campanha na ordem mostrada abaixo, numerados a partir do próximo número da fila.</p>
+    <p class="muted" style="margin:0 0 8px">${isComm(getCampaign(imp.campId)) ? `${vis.length} comunidade(s) encontrada(s).` : `${imp.groups.length} grupo(s) na conta${vis.length !== imp.groups.length ? `, ${vis.length} no filtro` : ''}. Eles entram na campanha na ordem mostrada abaixo, numerados a partir do próximo número da fila.`}</p>
     <div class="imp-list">${vis.length ? vis.map((g) => `<label class="imp-row ${used[g.id] ? 'off' : ''}">
         <input type="checkbox" data-id="${esc(g.id)}" ${imp.sel.has(g.id) && !used[g.id] ? 'checked' : ''} ${used[g.id] ? 'disabled' : ''}>
-        <span class="imp-name"><b>${esc(g.name)}</b><small>${used[g.id] ? 'Já está na campanha ' + esc(used[g.id]) : esc(g.description || 'Sem descrição')}</small></span>
-        <span class="imp-size ${g.size >= GROUP_LIMIT ? 'full' : ''}">${fmtInt(g.size)}/${GROUP_LIMIT}</span>
-        <span class="imp-tag">${g.adminsOnly ? 'só admins' : 'todos enviam'}</span></label>`).join('') : '<p class="muted" style="padding:14px">Nenhum grupo encontrado.</p>'}</div>`;
+        <span class="imp-name"><b>${esc(g.name)}</b><small>${used[g.id] ? 'Já está na campanha ' + esc(used[g.id]) : g.isCommunity ? (imp.groups || []).filter((x) => x.linkedParent === g.id && !x.isCommunityAnnounce).length + ' grupo(s) na comunidade, mais os Avisos' : esc(g.description || 'Sem descrição')}</small></span>
+        <span class="imp-size ${g.size >= (g.isCommunity ? COMMUNITY_LIMIT : GROUP_LIMIT) ? 'full' : ''}">${fmtInt(g.size)}/${g.isCommunity ? COMMUNITY_LIMIT : GROUP_LIMIT}</span>
+        <span class="imp-tag">${g.isCommunity ? 'comunidade' : g.adminsOnly ? 'só admins' : 'todos enviam'}</span></label>`).join('') : '<p class="muted" style="padding:14px">Nenhum grupo encontrado.</p>'}</div>`;
   const sub = $('#imp-submit'); sub.disabled = !nSel; sub.textContent = nSel ? `Importar ${nSel} grupo${nSel > 1 ? 's' : ''}` : 'Importar grupos';
   $('#imp-filter').addEventListener('input', (e) => { imp.filter = e.target.value; const pos = e.target.selectionStart; renderImportList(); const f = $('#imp-filter'); f.focus(); try { f.setSelectionRange(pos, pos); } catch (er) { /* ok */ } });
   $('#imp-order').addEventListener('change', (e) => { imp.order = e.target.value; renderImportList(); });
@@ -805,8 +844,8 @@ function openImportModal(campId) {
   if (!accs.length) return toast('Conecte uma conta primeiro, em Contas.', 'error');
   imp = { campId, accountId: c.accountId && accs.some((a) => a.id === c.accountId) ? c.accountId : accs[0].id, groups: null, sel: new Set(), filter: '', order: 'name' };
   openModal({
-    title: 'Importar grupos existentes', size: 'lg',
-    body: `<p class="lead">Busca os grupos que a conta já tem no WhatsApp e adiciona os escolhidos à campanha <b>${esc(c.name)}</b>.</p>
+    title: isComm(c) ? 'Importar comunidade' : 'Importar grupos existentes', size: 'lg',
+    body: `<p class="lead">${isComm(c) ? `Busca as comunidades que a conta administra no WhatsApp. Ao escolher uma, entram na campanha <b>${esc(c.name)}</b> a comunidade, os Avisos e todos os grupos dela.` : `Busca os grupos que a conta já tem no WhatsApp e adiciona os escolhidos à campanha <b>${esc(c.name)}</b>.`}</p>
       <div class="row" style="align-items:end"><label class="field"><span>Conta</span><select id="imp-account">${accs.map((a) => `<option value="${a.id}" ${a.id === imp.accountId ? 'selected' : ''}>${esc(a.name)}</option>`).join('')}</select></label>
       <div class="field"><button class="btn primary" type="button" data-act="import-search">${icon('refresh')} Buscar grupos</button></div></div>
       <div id="imp-body"></div>
@@ -819,12 +858,12 @@ function openImportModal(campId) {
 /* envia a campanha ao n8n (link inteligente) e traz de volta a contagem de participantes */
 function campaignPayload(c) {
   return {
-    slug: c.slug, name: c.name, limit: GROUP_LIMIT,
-    groups: c.groups.map((g) => ({ id: g.id, n: g.n, name: g.name, members: g.members, inviteLink: g.inviteLink, instance: (getAccount(g.accountId) || {}).instance || '' })),
+    slug: c.slug, name: c.name, limit: limitOf(c),
+    groups: capGroups(c).map((g) => ({ id: g.id, n: g.n, name: g.name, members: g.members, inviteLink: g.inviteLink, instance: (getAccount(g.accountId) || {}).instance || '' })),
   };
 }
 async function syncCampaign(c, { force = false } = {}) {
-  if (state.settings.mode !== 'n8n' || !c.groups.length) return false;
+  if (state.settings.mode !== 'n8n' || !capGroups(c).length) return false;
   const r = await API.call('campaigns/sync', Object.assign(campaignPayload(c), { force }));
   let changed = false;
   (r.groups || []).forEach((u) => {
@@ -876,7 +915,7 @@ function resolveTargets(a) {
   const out = [];
   for (const cid of a.campaignIds) {
     const c = getCampaign(cid); if (!c) continue;
-    const t = a.targets[cid] || '*'; const gs = [...c.groups].sort((x, y) => x.n - y.n);
+    const t = a.targets[cid] || '*'; const gs = sendable(c, (a.commScope || {})[cid]);
     (t === '*' ? gs : gs.filter((g) => t.includes(g.id))).forEach((g) => out.push({ c, g }));
   }
   return out;
@@ -1114,7 +1153,7 @@ const WIZ_STEPS = ['Campanha', 'Ação', 'Conta', 'Grupos', 'Conteúdo', 'Confir
 let wiz = null;
 function newWiz(pre) {
   return {
-    step: 1, campaignIds: pre ? [pre] : [], type: '', accountId: '', targets: {},
+    step: 1, campaignIds: pre ? [pre] : [], type: '', accountId: '', targets: {}, commScope: {},
     content: {
       items: [], mentionAll: false, pin: false, pinDuration: '7d', speed: { mode: 'normal', min: 15, max: 30 },
       name: '', description: '', imageName: '', imageSize: 0, msgSetting: 'keep', infoSetting: 'keep', numbers: '', revoke: true,
@@ -1159,16 +1198,20 @@ function step3() {
 function ensureTargets() {
   Object.keys(wiz.targets).forEach((k) => { if (!wiz.campaignIds.includes(k)) delete wiz.targets[k]; });
   wiz.campaignIds.forEach((id) => { if (!wiz.targets[id]) wiz.targets[id] = '*'; });
+  wiz.commScope = wiz.commScope || {};
+  wiz.campaignIds.forEach((id) => { if (isComm(getCampaign(id)) && !wiz.commScope[id]) wiz.commScope[id] = 'avisos'; });
 }
 function step4() {
   ensureTargets();
-  return `<h2>Em quais grupos?</h2><p class="lead">Use todos os grupos da campanha ou escolha só alguns.</p>
+  return `<h2>Em quais grupos?</h2><p class="lead">Use todos os grupos da campanha ou escolha só alguns. Nas campanhas de comunidade, escolha se a mensagem vai para os Avisos, para os grupos ou para os dois.</p>
     ${wiz.campaignIds.map((id) => {
       const c = getCampaign(id); if (!c) return '';
       const t = wiz.targets[id]; const all = t === '*';
-      const gs = [...c.groups].sort((a, b) => a.n - b.n);
-      if (!gs.length) return `<div class="target-panel"><b>${esc(c.name)}</b><div class="callout bad" style="margin:10px 0 0">${icon('alert')}<p>Essa campanha ainda não tem grupos.</p></div></div>`;
-      return `<div class="target-panel"><header><div><b>${esc(c.name)}</b> <small>${gs.length} grupos</small></div>
+      const sc = (wiz.commScope || {})[id] || 'avisos';
+      const gs = sendable(c, sc);
+      if (!gs.length) return `<div class="target-panel"><b>${esc(c.name)}</b>${isComm(c) ? `<div class="seg" style="margin-top:10px">${Object.entries(SCOPES).map(([k, v]) => `<button type="button" class="${sc === k ? 'on' : ''}" data-act="wiz-scope" data-c="${c.id}" data-s="${k}">${v}</button>`).join('')}</div>` : ''}<div class="callout bad" style="margin:10px 0 0">${icon('alert')}<p>${isComm(c) ? 'Nada para enviar neste destino. Importe a comunidade ou escolha outro destino.' : 'Essa campanha ainda não tem grupos.'}</p></div></div>`;
+      return `<div class="target-panel"><header><div><b>${esc(c.name)}</b> <small>${isComm(c) ? SCOPES[sc].toLowerCase() + ': ' : ''}${gs.length} ${gs.length === 1 ? 'destino' : 'destinos'}</small></div>
+        ${isComm(c) ? `<div class="seg" style="margin-right:8px">${Object.entries(SCOPES).map(([k, v]) => `<button type="button" class="${sc === k ? 'on' : ''}" data-act="wiz-scope" data-c="${c.id}" data-s="${k}">${v}</button>`).join('')}</div>` : ''}
         <div class="seg"><button type="button" class="${all ? 'on' : ''}" data-act="wiz-target-all" data-c="${c.id}">Todos os grupos</button><button type="button" class="${all ? '' : 'on'}" data-act="wiz-target-some" data-c="${c.id}">Escolher grupos</button></div></header>
         ${all ? '' : `<div class="chips">${gs.map((g) => `<button type="button" class="chip ${t.includes(g.id) ? 'on' : ''}" data-act="wiz-target-group" data-c="${c.id}" data-g="${g.id}">${esc(g.name)}</button>`).join('')}</div>`}</div>`;
     }).join('')}`;
@@ -1293,6 +1336,7 @@ function validateStep(step) {
     for (const id of wiz.campaignIds) {
       const c = getCampaign(id);
       if (!c || !c.groups.length) return `A campanha ${c ? c.name : ''} não tem grupos.`;
+      if (isComm(c) && !sendable(c, (wiz.commScope || {})[id]).length) return `Em ${c.name} não há destino para ${SCOPES[(wiz.commScope || {})[id] || 'avisos'].toLowerCase()}.`;
       if (wiz.targets[id] !== '*' && !wiz.targets[id].length) return `Escolha pelo menos um grupo em ${c.name}.`;
     }
     return '';
@@ -1306,7 +1350,7 @@ function buildAction() {
   return {
     id: uid('act'), type: wiz.type, campaignIds: [...wiz.campaignIds], campaignNames: wiz.campaignIds.map((id) => (getCampaign(id) || {}).name),
     accountId: wiz.accountId, accountName: acc ? acc.name : '', instance: acc ? acc.instance : '',
-    targets: JSON.parse(JSON.stringify(wiz.targets)),
+    targets: JSON.parse(JSON.stringify(wiz.targets)), commScope: JSON.parse(JSON.stringify(wiz.commScope || {})),
     content: Object.assign(JSON.parse(JSON.stringify(wiz.content)), { numbersList: parseNumbers(wiz.content.numbers).valid }),
     groupIds: targets.map((t) => t.g.id),
     groups: targets.map((t) => ({ id: t.g.id, n: t.g.n, name: t.g.name })),
@@ -1336,7 +1380,7 @@ function handleFile(input) {
    ===================================================================== */
 const API_DOCS = [
   { path: 'ping', desc: 'Testa a conexão e a senha. Devolve o cliente a quem a senha pertence; as contas dele começam com o prefixo.', req: {}, res: { ok: true, client: { id: 'bruno', name: 'Bruno', prefix: 'bruno-' } } },
-  { path: 'groups/list', desc: 'Lista os grupos que já existem na conta (tamanho, descrição, só admins, data de criação).', req: { instance: 'clush-atendimento' }, res: { groups: [{ id: '1203...@g.us', name: 'Promoções 1', size: 412, description: '...', adminsOnly: true, createdAt: 1700000000000 }] } },
+  { path: 'groups/list', desc: 'Lista os grupos que já existem na conta (tamanho, descrição, só admins, data de criação) e se são comunidade, Avisos de comunidade ou grupo ligado a uma comunidade (linkedParent).', req: { instance: 'clush-atendimento' }, res: { groups: [{ id: '1203...@g.us', name: 'Promoções 1', size: 412, description: '...', adminsOnly: true, createdAt: 1700000000000, isCommunity: false, isCommunityAnnounce: false, linkedParent: '' }] } },
   { path: 'groups/import', desc: 'Lê o link de convite dos grupos escolhidos. Link vazio quando a conta não é administradora.', req: { instance: 'clush-atendimento', groupIds: ['1203...@g.us'] }, res: { links: [{ id: '1203...@g.us', inviteLink: 'https://chat.whatsapp.com/...' }] } },
   { path: 'state/load', desc: 'Devolve os dados do painel (contas, campanhas, ações) guardados para o cliente.', req: {}, res: { state: { accounts: [], campaigns: [], actions: [] }, updatedAt: 1700000000000 } },
   { path: 'state/save', desc: 'Guarda os dados do painel do cliente (limite de 2 MB).', req: { state: { accounts: [], campaigns: [], actions: [] } }, res: { ok: true } },
@@ -1546,7 +1590,9 @@ A['campaign-new'] = () => openCampaignModal();
 A['campaign-create'] = () => {
   const name = $('#c-name').value.trim(); if (!name) return toast('Informe o nome da campanha', 'error');
   const c = { id: uid('camp'), name, slug: slug(name) + '-' + rand(100, 999), description: $('#c-desc').value.trim(), accountId: $('#c-account').value, groupCfg: { base: name, adminsOnly: true, description: '' }, groups: [], createdAt: Date.now() };
-  state.campaigns.push(c); saveState(); closeModal(); toast('Campanha criada', 'success'); location.hash = '#/campanhas/' + c.id;
+  if ($('#c-type').value === 'comunidade') c.type = 'comunidade';
+  state.campaigns.push(c); saveState(); closeModal(); toast(c.type ? 'Campanha criada. Agora escolha a comunidade para importar.' : 'Campanha criada', 'success'); location.hash = '#/campanhas/' + c.id;
+  if (c.type) setTimeout(() => openImportModal(c.id), 150);
 };
 A['campaign-delete'] = async (el) => {
   const c = getCampaign(el.dataset.id); if (!c) return;
@@ -1575,8 +1621,19 @@ A['import-submit'] = async (btn) => {
   if (!imp || !imp.groups) return;
   const c = getCampaign(imp.campId); const acc = getAccount(imp.accountId); if (!c || !acc) return;
   const used = groupsInCampaigns();
-  const chosen = importSorted().filter((g) => imp.sel.has(g.id) && !used[g.id]);
-  if (!chosen.length) return toast('Escolha pelo menos um grupo', 'error');
+  let chosen = importSorted().filter((g) => imp.sel.has(g.id) && !used[g.id]);
+  if (!chosen.length) return toast(isComm(c) ? 'Escolha uma comunidade' : 'Escolha pelo menos um grupo', 'error');
+  if (isComm(c)) {
+    /* comunidade + Avisos + grupos dela, nessa ordem */
+    const all = imp.groups || []; const out = [];
+    chosen.forEach((p) => {
+      out.push(Object.assign({}, p, { role: 'comunidade' }));
+      all.filter((x) => x.linkedParent === p.id && x.isCommunityAnnounce).forEach((x) => out.push(Object.assign({}, x, { role: 'avisos' })));
+      all.filter((x) => x.linkedParent === p.id && !x.isCommunityAnnounce && !x.isCommunity).forEach((x) => out.push(Object.assign({}, x, { role: 'grupo' })));
+    });
+    chosen = out.filter((g) => !used[g.id]);
+    if (!chosen.some((g) => g.role === 'avisos')) { toast('Não achei o grupo de Avisos dessa comunidade. A conta precisa ser administradora dela.', 'error'); return; }
+  }
   setBusy(btn, true);
   try {
     const res = await API.call('groups/import', { instance: acc.instance, groupIds: chosen.map((g) => g.id) });
@@ -1584,11 +1641,11 @@ A['import-submit'] = async (btn) => {
     let n = c.groups.length ? Math.max(...c.groups.map((g) => g.n)) : 0; let noLink = 0;
     chosen.forEach((g) => {
       n += 1; const link = links[g.id] || ''; if (!link) noLink += 1;
-      c.groups.push({ id: g.id, n, name: g.name, members: g.size, adminsOnly: g.adminsOnly, description: g.description, inviteLink: link, accountId: acc.id, imported: true });
+      c.groups.push(Object.assign({ id: g.id, n, name: g.name, members: g.size, adminsOnly: g.adminsOnly, description: g.description, inviteLink: link, accountId: acc.id, imported: true }, g.role ? { role: g.role, communityId: g.linkedParent || g.id } : {}));
     });
     if (!c.accountId) c.accountId = acc.id;
     saveState(); closeModal(); route();
-    toast(`${chosen.length} grupo(s) importado(s)${noLink ? `. ${noLink} sem link de convite (a conta não é admin deles)` : ''}`, noLink ? 'info' : 'success');
+    toast(isComm(c) ? `Comunidade importada (${chosen.length} grupos, contando os Avisos)${noLink ? '. ' + noLink + ' sem link de convite' : ''}` : `${chosen.length} grupo(s) importado(s)${noLink ? `. ${noLink} sem link de convite (a conta não é admin deles)` : ''}`, noLink ? 'info' : 'success');
     syncCampaign(c).catch(() => toast('Grupos importados, mas o link inteligente não foi atualizado. Abra a campanha de novo para tentar outra vez.', 'error'));
   } catch (e) { toast(e.message, 'error'); setBusy(btn, false); }
 };
@@ -1608,7 +1665,7 @@ A['leads-export'] = async (btn) => {
   const c = getCampaign(btn.dataset.id); if (!c) return;
   if (!c.groups.length) return toast('Esta campanha ainda não tem grupos.', 'error');
   const byAcc = {};
-  c.groups.forEach((g) => { const acc = getAccount(g.accountId || c.accountId); if (acc) (byAcc[acc.id] = byAcc[acc.id] || { acc, groups: [] }).groups.push({ id: g.id, name: g.name }); });
+  (isComm(c) ? c.groups.filter((g) => g.role === 'avisos') : c.groups).forEach((g) => { const acc = getAccount(g.accountId || c.accountId); if (acc) (byAcc[acc.id] = byAcc[acc.id] || { acc, groups: [] }).groups.push({ id: g.id, name: g.name }); });
   if (!Object.keys(byAcc).length) return toast('Não achei a conta conectada que administra estes grupos.', 'error');
   setBusy(btn, true);
   try {
@@ -1697,9 +1754,10 @@ A['cfg-access-link'] = async () => {
 };
 A['groups-submit'] = async (btn) => {
   const c = getCampaign(btn.dataset.id); if (!c) return;
-  const base = $('#g-base').value.trim(); const qty = Number($('#g-qty').value) || 0; const minQty = c.groups.length ? 1 : 2;
+  const base = $('#g-base').value.trim(); const qty = Number($('#g-qty').value) || 0; const minQty = 1;
   if (!base) return toast('Informe o nome base', 'error');
-  if (qty < minQty || qty > 50) return toast(c.groups.length ? 'Informe entre 1 e 50 grupos' : 'Crie ao menos 2 grupos para ter um reserva', 'error');
+  if (qty < minQty || qty > 50) return toast('Informe entre 1 e 50 grupos', 'error');
+  if (!c.groups.length && qty === 1 && !($('#g-single-ok') && $('#g-single-ok').checked)) return toast('Com 1 grupo só não há reserva. Marque "Entendi" para continuar.', 'error');
   const accountId = $('#g-account').value; const acc = getAccount(accountId);
   const adminsOnly = $('#g-admins').checked; const description = $('#g-desc').value.trim();
   const partText = $('#g-participants').value.trim(); const parts = parseNumbers(partText);
@@ -1714,6 +1772,7 @@ A['groups-submit'] = async (btn) => {
     const res = await API.call('groups/create', payload);
     (res.groups || []).forEach((g) => c.groups.push({ id: g.id, n: g.n, name: g.name, members: 0, adminsOnly, description, inviteLink: g.inviteLink, accountId }));
     c.groupCfg = { base, adminsOnly, description, participants: partText }; if (!c.accountId) c.accountId = accountId;
+    c.noReserve = c.groups.length < 2;
     saveState(); closeModal(); toast(`${(res.groups || []).length} grupos criados`, 'success'); route();
     syncCampaign(c).catch(() => toast('Grupos criados, mas o link inteligente não foi atualizado. Abra a campanha de novo para tentar outra vez.', 'error'));
   } catch (e) { toast(e.message, 'error'); setBusy(btn, false); }
@@ -1802,7 +1861,7 @@ A['action-duplicate'] = (el, opt) => {
   const campaignIds = (a.campaignIds || []).filter((id) => getCampaign(id));
   if (!campaignIds.length) { toast('As campanhas desta ação não existem mais. Crie a ação do zero.', 'error'); return false; }
   const w = newWiz();
-  w.type = a.type; w.campaignIds = campaignIds;
+  w.type = a.type; w.campaignIds = campaignIds; w.commScope = JSON.parse(JSON.stringify(a.commScope || {}));
   campaignIds.forEach((id) => {
     const t = a.targets && a.targets[id];
     const c = getCampaign(id);
@@ -1859,6 +1918,7 @@ A['wiz-cancel'] = async () => {
 A['wiz-campaign'] = (el) => { const id = el.dataset.id; const i = wiz.campaignIds.indexOf(id); if (i >= 0) wiz.campaignIds.splice(i, 1); else wiz.campaignIds.push(id); renderWizard(); };
 A['wiz-type'] = (el) => { wiz.type = el.dataset.type; renderWizard(); };
 A['wiz-account'] = (el) => { wiz.accountId = el.dataset.id; renderWizard(); };
+A['wiz-scope'] = (el) => { wiz.commScope = wiz.commScope || {}; wiz.commScope[el.dataset.c] = el.dataset.s; if (Array.isArray(wiz.targets[el.dataset.c])) wiz.targets[el.dataset.c] = '*'; renderWizard(); };
 A['wiz-target-all'] = (el) => { wiz.targets[el.dataset.c] = '*'; renderWizard(); };
 A['wiz-target-some'] = (el) => { if (wiz.targets[el.dataset.c] === '*') wiz.targets[el.dataset.c] = []; renderWizard(); };
 A['wiz-target-group'] = (el) => {
